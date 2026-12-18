@@ -5,12 +5,19 @@ package apiserver
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/authenticator"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	genericapiserver "k8s.io/apiserver/pkg/server"
 	genericoptions "k8s.io/apiserver/pkg/server/options"
 	basecompatibility "k8s.io/component-base/compatibility"
 
@@ -55,3 +62,108 @@ var _ = Describe("an aggregated server (no WithStandalone)", func() {
 		Expect(b.recommendedOptions.Admission).NotTo(BeNil())
 	})
 })
+
+func serializerFor() serializer.CodecFactory {
+	return serializer.NewCodecFactory(runtime.NewScheme())
+}
+
+func allowAll() Standalone {
+	return Standalone{
+		Authentication: func(*genericapiserver.RecommendedConfig) (authenticator.Request, error) {
+			return authenticator.RequestFunc(func(*http.Request) (*authenticator.Response, bool, error) {
+				return &authenticator.Response{User: &user.DefaultInfo{Name: "alice", Groups: []string{"team"}}}, true, nil
+			}), nil
+		},
+		Authorization: func(*genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
+			return authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+				return authorizer.DecisionNoOpinion, "", nil
+			}), nil, nil
+		},
+	}
+}
+
+var _ = Describe("WithStandalone", func() {
+	It("drops everything that needs a Kubernetes API server before flags and ApplyTo", func() {
+		b := testBuilder().WithStandalone(allowAll())
+		cmd := mustCommand(b)
+		Expect(b.recommendedOptions.Authentication).To(BeNil(), "no delegated authentication (§3.2 item 1)")
+		Expect(b.recommendedOptions.Authorization).To(BeNil(), "no delegated authorization (§3.2 item 1)")
+		Expect(b.recommendedOptions.CoreAPI).To(BeNil(), "no kubeconfig, no in-cluster config, no core informers (§3.2 items 2, 3)")
+		Expect(b.recommendedOptions.Admission).To(BeNil(), "no default kube admission plugins (§3.2 item 4)")
+		Expect(b.recommendedOptions.Features.EnablePriorityAndFairness).To(BeFalse(), "no APF (§3.2 item 5)")
+		for _, f := range []string{"authentication-kubeconfig", "authorization-kubeconfig", "kubeconfig", "enable-admission-plugins", "client-ca-file"} {
+			Expect(cmd.Flags().Lookup(f)).To(BeNil(), "flag --%s", f)
+		}
+		Expect(cmd.Flags().Lookup("enable-priority-and-fairness").DefValue).To(Equal("false"))
+	})
+
+	DescribeTable("Execute rejects a standalone server",
+		func(mutate func(*Builder)) {
+			b := testBuilder()
+			mutate(b)
+			Expect(b.Execute()).NotTo(Equal(0))
+		},
+		Entry("without an authenticator", func(b *Builder) {
+			s := allowAll()
+			s.Authentication = nil
+			b.WithStandalone(s)
+		}),
+		Entry("without an authorizer", func(b *Builder) {
+			s := allowAll()
+			s.Authorization = nil
+			b.WithStandalone(s)
+		}),
+		Entry("with WithAdmissionPlugin", func(b *Builder) {
+			b.WithStandalone(allowAll()).WithAdmissionPlugin("X", func(*admission.Plugins) {})
+		}),
+		Entry("with WithExtraAdmissionInitializers", func(b *Builder) {
+			b.WithStandalone(allowAll()).WithExtraAdmissionInitializers(func(*genericapiserver.RecommendedConfig) (SharedInformerFactory, []admission.PluginInitializer, error) {
+				return nil, nil, nil
+			})
+		}),
+	)
+
+	It("authorizes the loopback identity and the caller's authorizer, and installs the admission chain (§3.2 items 6, 7)", func() {
+		chain := &testAdmission{}
+		s := allowAll()
+		s.Admission = func(*genericapiserver.RecommendedConfig) (admission.Interface, error) { return chain, nil }
+		c := genericapiserver.NewRecommendedConfig(serializerFor())
+		Expect(s.apply(c)).To(Succeed())
+		Expect(c.AdmissionControl).To(BeIdenticalTo(chain))
+
+		loopback := &authorizer.AttributesRecord{User: &user.DefaultInfo{Name: user.APIServerUser, Groups: []string{user.SystemPrivilegedGroup}}, Verb: "list", ResourceRequest: true, Resource: "bars"}
+		d, _, err := c.Authorization.Authorizer.Authorize(context.Background(), loopback)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(d).To(Equal(authorizer.DecisionAllow))
+
+		other := &authorizer.AttributesRecord{User: &user.DefaultInfo{Name: "alice"}, Verb: "list", ResourceRequest: true, Resource: "bars"}
+		d, _, _ = c.Authorization.Authorizer.Authorize(context.Background(), other)
+		Expect(d).To(Equal(authorizer.DecisionNoOpinion), "everything else is the caller's authorizer's decision")
+	})
+
+	It("rejects a standalone authenticator's response that claims the loopback identity", func() {
+		for _, u := range []*user.DefaultInfo{
+			{Name: user.APIServerUser},
+			{Name: "mallory", Groups: []string{user.SystemPrivilegedGroup}},
+		} {
+			g := reservedIdentityGuard{authenticator.RequestFunc(func(*http.Request) (*authenticator.Response, bool, error) {
+				return &authenticator.Response{User: u}, true, nil
+			})}
+			resp, ok, err := g.AuthenticateRequest(&http.Request{})
+			Expect(err).To(HaveOccurred())
+			Expect(ok).To(BeFalse())
+			Expect(resp).To(BeNil())
+		}
+		g := reservedIdentityGuard{authenticator.RequestFunc(func(*http.Request) (*authenticator.Response, bool, error) {
+			return nil, false, errors.New("no credentials")
+		})}
+		_, ok, err := g.AuthenticateRequest(&http.Request{})
+		Expect(ok).To(BeFalse())
+		Expect(err).To(MatchError("no credentials"))
+	})
+})
+
+// testAdmission is an admission.Interface with an identity of its own.
+type testAdmission struct{}
+
+func (*testAdmission) Handles(admission.Operation) bool { return true }

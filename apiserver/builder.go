@@ -5,6 +5,7 @@ package apiserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -77,6 +78,7 @@ type Builder struct {
 	apiGroupFns                            []APIGroupFn
 	addFlagsFns                            []AddFlagsFn
 	admissionPlugins                       []admissionPluginReg
+	standalone                             *Standalone
 }
 
 // NewBuilder creates a new API server builder with the given runtime scheme.
@@ -214,6 +216,9 @@ func (b *Builder) validate() error {
 		}
 		seenPlugin[p.name] = struct{}{}
 	}
+	if b.standalone != nil {
+		return b.standalone.validate(b)
+	}
 
 	return nil
 }
@@ -253,6 +258,11 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 	}
 	// Configure storage to use the ordered group versions for encoding.
 	b.recommendedOptions.Etcd.StorageConfig.EncodeVersioner = schema.GroupVersions(orderedGroupVersions)
+	// A standalone server drops the options that need a Kubernetes API server
+	// before its flags are added and before ApplyTo.
+	if b.standalone != nil {
+		prepareStandaloneOptions(b.recommendedOptions)
+	}
 	// Register and enable custom admission plugins. Each plugin registers itself
 	// on the admission registry and is appended to the recommended plugin order
 	// so it is enabled by default (subject to --disable-admission-plugins).
@@ -297,10 +307,10 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 				return fmt.Errorf("orderedGroupVersions not set on Builder; call WithGroupVersions(...) before Execute")
 			}
 			// Collect and validate all configuration.
-			errors := []error{}
-			errors = append(errors, b.recommendedOptions.Validate()...)
-			errors = append(errors, b.componentGlobalsRegistry.Validate()...)
-			if err := utilerrors.NewAggregate(errors); err != nil {
+			errs := []error{}
+			errs = append(errs, b.recommendedOptions.Validate()...)
+			errs = append(errs, b.componentGlobalsRegistry.Validate()...)
+			if err := utilerrors.NewAggregate(errs); err != nil {
 				return err
 			}
 
@@ -315,9 +325,21 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 			serverConfig.FeatureGate = b.componentGlobalsRegistry.FeatureGateFor(basecompatibility.DefaultKubeComponent)
 			serverConfig.EffectiveVersion = b.componentGlobalsRegistry.EffectiveVersionFor(b.componentName)
 
+			if b.standalone != nil && b.recommendedOptions.Features.EnablePriorityAndFairness {
+				return errors.New("--enable-priority-and-fairness needs a Kubernetes API server; a standalone server runs without it")
+			}
+
 			// Apply recommended options (TLS, etcd, admission, etc.).
 			if err := b.recommendedOptions.ApplyTo(serverConfig); err != nil {
 				return err
+			}
+
+			// A standalone server installs its own authentication,
+			// authorization and admission.
+			if b.standalone != nil {
+				if err := b.standalone.apply(serverConfig); err != nil {
+					return err
+				}
 			}
 
 			// Create the fully configured API server.
