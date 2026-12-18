@@ -252,6 +252,29 @@ b.WithStorageDecorator(func(group, path string, s rest.Storage) (rest.Storage, e
 })
 ```
 
+### Decorating the authorizer
+
+`WithAuthorizationDecorator` replaces the server's authorizer once the
+options are applied: the delegated authorizer of an aggregated server, or a
+standalone server's own (behind its loopback and impersonation guards).
+Decorators run in the order they are added, each on the previous one's
+result. To put an authorizer ahead of the existing one, return a union:
+
+```go
+b.WithAuthorizationDecorator(func(c *genericapiserver.RecommendedConfig, a authorizer.Authorizer) (authorizer.Authorizer, error) {
+    return union.New(
+        union.NamedAuthorizer{AuthorizerName: "mine", Authorizer: mine},
+        union.NamedAuthorizer{AuthorizerName: "delegated", Authorizer: a},
+    )
+})
+```
+
+A decorator may also add readyz checks and post-start hooks to `c`. The rule
+resolver is left alone: `SelfSubjectRulesReview` answers from the original
+one. A recommended-config function (`WithOpenAPIDefinitions` and the like)
+cannot do this, since it runs before the options are applied, which
+overwrite the authorizer.
+
 ## Project Structure
 
 ```

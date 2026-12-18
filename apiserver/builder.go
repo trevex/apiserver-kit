@@ -80,6 +80,7 @@ type Builder struct {
 	admissionPlugins                       []admissionPluginReg
 	standalone                             *Standalone
 	storageDecorators                      []StorageDecorator
+	authorizationDecorators                []AuthorizationDecorator
 }
 
 // NewBuilder creates a new API server builder with the given runtime scheme.
@@ -341,6 +342,12 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 				if err := b.standalone.apply(serverConfig); err != nil {
 					return err
 				}
+			}
+
+			// Decorate the authorizer the options (or the standalone
+			// server) installed (WithAuthorizationDecorator).
+			if err := decorateAuthorization(serverConfig, b.authorizationDecorators); err != nil {
+				return err
 			}
 
 			// Create the fully configured API server.
