@@ -38,6 +38,20 @@ var _ = Describe("a standalone server", func() {
 		Expect(code).To(Equal(http.StatusUnauthorized))
 	})
 
+	DescribeTable("denies impersonating the loopback identity, even to a client its authorizer allows everything",
+		func(ctx SpecContext, key, value string, want int) {
+			h := http.Header{}
+			h.Set("Impersonate-User", "bob")
+			h.Set(key, value)
+			code, body, err := getWithHeader(ctx, aliceToken, "/apis", h)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(code).To(Equal(want), body)
+		},
+		Entry("the group system:masters", "Impersonate-Group", "system:masters", http.StatusForbidden),
+		Entry("the user system:apiserver", "Impersonate-User", "system:apiserver", http.StatusForbidden),
+		Entry("any other user and group (control)", "Impersonate-Group", "foo:editors", http.StatusOK),
+	)
+
 	It("authorizes with the custom authorizer, admits with the custom chain, and has no NamespaceLifecycle", func(ctx SpecContext) {
 		alice := clientFor(aliceToken).FooV1alpha1()
 		_, err := alice.Bars("no-such-namespace").Create(ctx, &v1alpha1.Bar{Name: "one", Labels: map[string]string{"team": "a"}}, metav1.CreateOptions{})

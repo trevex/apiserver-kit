@@ -141,6 +141,38 @@ var _ = Describe("WithStandalone", func() {
 		Expect(d).To(Equal(authorizer.DecisionNoOpinion), "everything else is the caller's authorizer's decision")
 	})
 
+	It("denies impersonating the loopback identity even when the caller's authorizer allows it", func() {
+		s := allowAll()
+		s.Authorization = func(*genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
+			return authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+				return authorizer.DecisionAllow, "", nil
+			}), nil, nil
+		}
+		c := genericapiserver.NewRecommendedConfig(serializerFor())
+		Expect(s.apply(c)).To(Succeed())
+		alice := &user.DefaultInfo{Name: "alice"}
+		for _, a := range []*authorizer.AttributesRecord{
+			{User: alice, Verb: "impersonate", ResourceRequest: true, Resource: "groups", Name: user.SystemPrivilegedGroup},
+			{User: alice, Verb: "impersonate", ResourceRequest: true, Resource: "users", Name: user.APIServerUser},
+			{User: alice, Verb: "impersonate:user-info", ResourceRequest: true, APIGroup: "authentication.k8s.io", Resource: "groups", Name: user.SystemPrivilegedGroup},
+			{User: alice, Verb: "impersonate:user-info", ResourceRequest: true, APIGroup: "authentication.k8s.io", Resource: "users", Name: user.APIServerUser},
+		} {
+			d, reason, err := c.Authorization.Authorizer.Authorize(context.Background(), a)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(d).To(Equal(authorizer.DecisionDeny), "%s %s %s", a.Verb, a.Resource, a.Name)
+			Expect(reason).To(ContainSubstring("reserved"))
+		}
+		for _, a := range []*authorizer.AttributesRecord{
+			{User: alice, Verb: "impersonate", ResourceRequest: true, Resource: "groups", Name: "team"},
+			{User: alice, Verb: "impersonate", ResourceRequest: true, Resource: "users", Name: "bob"},
+			{User: alice, Verb: "get", ResourceRequest: true, Resource: "groups", Name: user.SystemPrivilegedGroup},
+		} {
+			d, _, err := c.Authorization.Authorizer.Authorize(context.Background(), a)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(d).To(Equal(authorizer.DecisionAllow), "%s %s %s is the caller's decision", a.Verb, a.Resource, a.Name)
+		}
+	})
+
 	It("rejects a standalone authenticator's response that claims the loopback identity", func() {
 		for _, u := range []*user.DefaultInfo{
 			{Name: user.APIServerUser},

@@ -224,7 +224,10 @@ The server's loopback client authenticates as the user `system:apiserver` in
 the group `system:masters`, and the kit authorizes that group ahead of the
 caller's authorizer. That identity is reserved: a response from the caller's
 authenticator that names the user `system:apiserver` or the group
-`system:masters` is rejected with 401.
+`system:masters` is rejected with 401, and impersonating either one is denied
+with 403 whatever the caller's authorizer says. Other impersonation (the
+verbs `impersonate` and `impersonate:<mode>`) is the caller's authorizer's
+decision; deny those verbs there if the server has no use for them.
 
 [`example/cmd/standalone-apiserver`](example/cmd/standalone-apiserver) is a
 small standalone server with static tokens, a selector-aware authorizer and
@@ -234,7 +237,8 @@ one admission rule. Its startup test runs it on etcd alone.
 
 `WithStorageDecorator` wraps the storage of each resource path (for example
 `bars` or `bars/status`) before the API group is installed, on any server.
-Decorators run in the order they are added, once per path. The installer
+Decorators run in the order they are added, once per store: versions that
+share a path's store share its decorated storage. The installer
 discovers what a path supports (get, list, watch, patch, ...) by type
 assertion, so a wrapper should embed the concrete store and override only
 the methods it changes.

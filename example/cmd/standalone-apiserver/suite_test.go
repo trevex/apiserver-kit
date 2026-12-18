@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -77,10 +78,16 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 // get does a GET with token (none if empty) and returns the status and body.
 func get(ctx context.Context, token, path string) (int, string, error) {
+	return getWithHeader(ctx, token, path, nil)
+}
+
+// getWithHeader is get with extra request headers.
+func getWithHeader(ctx context.Context, token, path string, header http.Header) (int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, host+path, nil)
 	if err != nil {
 		return 0, "", err
 	}
+	maps.Copy(req.Header, header)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
