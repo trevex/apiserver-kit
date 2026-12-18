@@ -79,6 +79,7 @@ type Builder struct {
 	addFlagsFns                            []AddFlagsFn
 	admissionPlugins                       []admissionPluginReg
 	standalone                             *Standalone
+	storageDecorators                      []StorageDecorator
 }
 
 // NewBuilder creates a new API server builder with the given runtime scheme.
@@ -369,6 +370,11 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 					apiGroupMap[groupName] = &apiGroupInfo
 				}
 
+			}
+
+			// Wrap the installed storage (WithStorageDecorator).
+			if err := decorateStorage(apiGroupMap, b.storageDecorators); err != nil {
+				return err
 			}
 
 			// Install all API groups into the server.

@@ -1,0 +1,68 @@
+// Copyright BWI GmbH and apiserver-kit contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver
+
+import (
+	"errors"
+
+	genericapiserver "k8s.io/apiserver/pkg/server"
+
+	"go.opendefense.cloud/kit/apiserver/rest"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+type wrapped struct {
+	rest.Storage
+	path string
+}
+
+var _ = Describe("decorateStorage", func() {
+	It("wraps each path of each group once and shares the result across versions", func() {
+		bars, status := &mockStorage{name: "bars"}, &mockStorage{name: "bars/status"}
+		shared := map[string]rest.Storage{"bars": bars, "bars/status": status}
+		groups := map[string]*genericapiserver.APIGroupInfo{"foo.example.com": {
+			VersionedResourcesStorageMap: map[string]map[string]rest.Storage{"v1": shared, "v1beta1": {"bars": bars, "bars/status": status}},
+		}}
+		calls := 0
+		Expect(decorateStorage(groups, []StorageDecorator{func(group, path string, s rest.Storage) (rest.Storage, error) {
+			calls++
+			Expect(group).To(Equal("foo.example.com"))
+
+			return &wrapped{Storage: s, path: path}, nil
+		}})).To(Succeed())
+		Expect(calls).To(Equal(2), "once per path, not per version")
+		v1 := groups["foo.example.com"].VersionedResourcesStorageMap["v1"]
+		v1beta1 := groups["foo.example.com"].VersionedResourcesStorageMap["v1beta1"]
+		Expect(v1["bars"]).To(BeIdenticalTo(v1beta1["bars"]))
+		Expect(v1["bars/status"].(*wrapped).path).To(Equal("bars/status"))
+	})
+
+	It("applies decorators in order and stops at the first error", func() {
+		groups := map[string]*genericapiserver.APIGroupInfo{"g": {
+			VersionedResourcesStorageMap: map[string]map[string]rest.Storage{"v1": {"bars": &mockStorage{name: "bars"}}},
+		}}
+		err := decorateStorage(groups, []StorageDecorator{
+			func(_, _ string, s rest.Storage) (rest.Storage, error) {
+				return &wrapped{Storage: s, path: "first"}, nil
+			},
+			func(_, _ string, s rest.Storage) (rest.Storage, error) {
+				Expect(s.(*wrapped).path).To(Equal("first"))
+
+				return nil, errors.New("boom")
+			},
+		})
+		Expect(err).To(MatchError(ContainSubstring(`decorating g "bars": boom`)))
+	})
+
+	It("is a no-op without decorators", func() {
+		bars := &mockStorage{name: "bars"}
+		groups := map[string]*genericapiserver.APIGroupInfo{"g": {
+			VersionedResourcesStorageMap: map[string]map[string]rest.Storage{"v1": {"bars": bars}},
+		}}
+		Expect(decorateStorage(groups, nil)).To(Succeed())
+		Expect(groups["g"].VersionedResourcesStorageMap["v1"]["bars"]).To(BeIdenticalTo(bars))
+	})
+})
