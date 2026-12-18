@@ -4,6 +4,7 @@
 package apiserver
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net"
@@ -15,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/endpoints/openapi"
@@ -187,6 +187,39 @@ func (b *Builder) WithGroupVersions(gvs ...schema.GroupVersion) *Builder {
 // Execute builds and runs the API server, returning an exit code suitable for os.Exit().
 // It configures storage, admission, informers, and launches the server with all registered resources.
 func (b *Builder) Execute() int {
+	if err := b.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+
+		return 1
+	}
+	cmd, err := b.newCommand(genericapiserver.SetupSignalContext())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+
+		return 1
+	}
+
+	return cli.Run(cmd)
+}
+
+// validate checks the builder's configuration before anything is registered:
+// admission.Plugins.Register calls klog.Fatalf on a repeated name, which would
+// hard-crash the process during the second registration, so duplicates are
+// rejected here instead.
+func (b *Builder) validate() error {
+	seenPlugin := map[string]struct{}{}
+	for _, p := range b.admissionPlugins {
+		if _, dup := seenPlugin[p.name]; dup {
+			return fmt.Errorf("duplicate admission plugin name %q registered via WithAdmissionPlugin", p.name)
+		}
+		seenPlugin[p.name] = struct{}{}
+	}
+
+	return nil
+}
+
+// newCommand assembles the server's command; ctx is the server's lifetime.
+func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 	// Collect the distinct API groups exposed by this server. A single server
 	// may expose more than one group (the downstream install loop below builds a
 	// per-group APIGroupInfo map and installs each group independently).
@@ -220,19 +253,6 @@ func (b *Builder) Execute() int {
 	}
 	// Configure storage to use the ordered group versions for encoding.
 	b.recommendedOptions.Etcd.StorageConfig.EncodeVersioner = schema.GroupVersions(orderedGroupVersions)
-	// Reject duplicate admission plugin names before invoking any registration
-	// callback: admission.Plugins.Register calls klog.Fatalf on a repeated name,
-	// which would hard-crash the process during the second registration. Detect
-	// duplicates up front and fail with a non-zero result instead.
-	seenPlugin := map[string]struct{}{}
-	for _, p := range b.admissionPlugins {
-		if _, dup := seenPlugin[p.name]; dup {
-			fmt.Fprintf(os.Stderr, "duplicate admission plugin name %q registered via WithAdmissionPlugin\n", p.name)
-
-			return 1
-		}
-		seenPlugin[p.name] = struct{}{}
-	}
 	// Register and enable custom admission plugins. Each plugin registers itself
 	// on the admission registry and is appended to the recommended plugin order
 	// so it is enabled by default (subject to --disable-admission-plugins).
@@ -261,7 +281,6 @@ func (b *Builder) Execute() int {
 		b.componentGlobalsRegistry = compatibility.DefaultComponentGlobalsRegistry
 	}
 
-	ctx := genericapiserver.SetupSignalContext()
 	cmd := &cobra.Command{
 		Short: "Launch API server",
 		Long:  "Launch API server",
@@ -402,7 +421,9 @@ func (b *Builder) Execute() int {
 
 		return mappedVer
 	}
-	utilruntime.Must(b.componentGlobalsRegistry.SetVersionMapping(b.componentName, basecompatibility.DefaultKubeComponent, versionToKubeVersion))
+	if err := b.componentGlobalsRegistry.SetVersionMapping(b.componentName, basecompatibility.DefaultKubeComponent, versionToKubeVersion); err != nil {
+		return nil, err
+	}
 
 	b.componentGlobalsRegistry.AddFlags(flags)
 
@@ -412,7 +433,7 @@ func (b *Builder) Execute() int {
 
 	// TODO: add kube version compatibility matrix and feature gates
 
-	return cli.Run(cmd)
+	return cmd, nil
 }
 
 // mergeVersionedResourcesStorageMap combines two versioned storage maps, allowing multiple
