@@ -85,7 +85,10 @@ func prepareStandaloneOptions(o *genericoptions.RecommendedOptions) {
 }
 
 // apply installs s's authentication, authorization and admission on c.
-func (s *Standalone) apply(c *genericapiserver.RecommendedConfig) error {
+// The decorators (WithAuthorizationDecorator) wrap the caller's authorizer
+// before the loopback and impersonation guards are put ahead of it, so no
+// decorator can get in front of them.
+func (s *Standalone) apply(c *genericapiserver.RecommendedConfig, decorators []AuthorizationDecorator) error {
 	authn, err := s.Authentication(c)
 	if err != nil {
 		return fmt.Errorf("standalone authentication: %w", err)
@@ -104,12 +107,16 @@ func (s *Standalone) apply(c *genericapiserver.RecommendedConfig) error {
 	if authz == nil {
 		return errors.New("standalone authorization: no authorizer")
 	}
+	c.Authorization.Authorizer = authz
+	if err := decorateAuthorization(c, decorators); err != nil {
+		return err
+	}
 	// The loopback token authenticates as system:apiserver in system:masters;
 	// only it can carry that group (reservedIdentityGuard), and no one can
 	// impersonate it (reservedImpersonationGuard).
 	c.Authorization.Authorizer, err = authzunion.New(
 		authzunion.NamedAuthorizer{AuthorizerName: "loopback", Authorizer: authorizerfactory.NewPrivilegedGroups(user.SystemPrivilegedGroup)},
-		authzunion.NamedAuthorizer{AuthorizerName: "standalone", Authorizer: reservedImpersonationGuard{authz}},
+		authzunion.NamedAuthorizer{AuthorizerName: "standalone", Authorizer: reservedImpersonationGuard{c.Authorization.Authorizer}},
 	)
 	if err != nil {
 		return fmt.Errorf("standalone authorization: %w", err)

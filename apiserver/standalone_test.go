@@ -128,7 +128,7 @@ var _ = Describe("WithStandalone", func() {
 		s := allowAll()
 		s.Admission = func(*genericapiserver.RecommendedConfig) (admission.Interface, error) { return chain, nil }
 		c := genericapiserver.NewRecommendedConfig(serializerFor())
-		Expect(s.apply(c)).To(Succeed())
+		Expect(s.apply(c, nil)).To(Succeed())
 		Expect(c.AdmissionControl).To(BeIdenticalTo(chain))
 
 		loopback := &authorizer.AttributesRecord{User: &user.DefaultInfo{Name: user.APIServerUser, Groups: []string{user.SystemPrivilegedGroup}}, Verb: "list", ResourceRequest: true, Resource: "bars"}
@@ -149,7 +149,7 @@ var _ = Describe("WithStandalone", func() {
 			}), nil, nil
 		}
 		c := genericapiserver.NewRecommendedConfig(serializerFor())
-		Expect(s.apply(c)).To(Succeed())
+		Expect(s.apply(c, nil)).To(Succeed())
 		alice := &user.DefaultInfo{Name: "alice"}
 		for _, a := range []*authorizer.AttributesRecord{
 			{User: alice, Verb: "impersonate", ResourceRequest: true, Resource: "groups", Name: user.SystemPrivilegedGroup},

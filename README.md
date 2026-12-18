@@ -256,9 +256,9 @@ b.WithStorageDecorator(func(group, path string, s rest.Storage) (rest.Storage, e
 
 `WithAuthorizationDecorator` replaces the server's authorizer once the
 options are applied: the delegated authorizer of an aggregated server, or a
-standalone server's own (behind its loopback and impersonation guards).
-Decorators run in the order they are added, each on the previous one's
-result. To put an authorizer ahead of the existing one, return a union:
+standalone server's own. Decorators run in the order they are added, each on
+the previous one's result. To put an authorizer ahead of the existing one,
+return a union:
 
 ```go
 b.WithAuthorizationDecorator(func(c *genericapiserver.RecommendedConfig, a authorizer.Authorizer) (authorizer.Authorizer, error) {
@@ -268,6 +268,15 @@ b.WithAuthorizationDecorator(func(c *genericapiserver.RecommendedConfig, a autho
     )
 })
 ```
+
+Whatever the decorators return stays behind the server's guards, which
+decide first: a standalone server's loopback identity (`system:masters`) and
+its refusal to let anyone impersonate it; an aggregated server's
+always-allowed groups and paths (`system:masters`, `/healthz`, `/readyz`,
+`/livez` by default, or `--authorization-always-allow-paths`). A decorator
+therefore cannot deny those; for every other request, an authorizer it puts
+ahead decides first, so it should return `NoOpinion` for requests it does
+not target.
 
 A decorator may also add readyz checks and post-start hooks to `c`. The rule
 resolver is left alone: `SelfSubjectRulesReview` answers from the original

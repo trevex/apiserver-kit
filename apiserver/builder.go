@@ -337,16 +337,15 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 			}
 
 			// A standalone server installs its own authentication,
-			// authorization and admission.
+			// authorization and admission, and decorates its authorizer
+			// behind its guards; an aggregated server decorates the
+			// delegated authorizer behind its always-allowed paths and
+			// groups (WithAuthorizationDecorator).
 			if b.standalone != nil {
-				if err := b.standalone.apply(serverConfig); err != nil {
+				if err := b.standalone.apply(serverConfig, b.authorizationDecorators); err != nil {
 					return err
 				}
-			}
-
-			// Decorate the authorizer the options (or the standalone
-			// server) installed (WithAuthorizationDecorator).
-			if err := decorateAuthorization(serverConfig, b.authorizationDecorators); err != nil {
+			} else if err := decorateDelegatedAuthorization(serverConfig, b.recommendedOptions.Authorization, b.authorizationDecorators); err != nil {
 				return err
 			}
 
