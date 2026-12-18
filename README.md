@@ -184,11 +184,77 @@ func (m *MyResource) ValidateName(name string, prefix bool) []string {
 validating the final `metadata.name`. Use an apimachinery `NameIsDNS*` helper
 rather than `validation.IsDNS*` so the prefix case is handled correctly.
 
+## Standalone servers
+
+By default the kit builds an aggregated API server: it delegates
+authentication and authorization to a Kubernetes API server, reads a
+kubeconfig or the in-cluster configuration, starts core informers, and runs
+the Kubernetes admission chain and API Priority and Fairness. `WithStandalone`
+builds a server that needs none of that, only etcd:
+
+```go
+apiserver.NewBuilder(scheme).
+    With(apiserver.Resource(&foo.Bar{}, v1alpha1.SchemeGroupVersion)).
+    WithStandalone(apiserver.Standalone{
+        Authentication: func(c *genericapiserver.RecommendedConfig) (authenticator.Request, error) { ... },
+        Authorization:  func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) { ... },
+        Admission:      func(c *genericapiserver.RecommendedConfig) (admission.Interface, error) { ... }, // optional
+    }).
+    Execute()
+```
+
+`WithStandalone` removes the delegated authentication and authorization
+options, the core API options (`--kubeconfig`), the Kubernetes admission
+options and API Priority and Fairness before the flags are added, so none of
+their flags exist. The caller supplies:
+
+- `Authentication` (required): the request authenticator. Unauthenticated
+  requests get 401.
+- `Authorization` (required): the authorizer and, optionally, its rule
+  resolver. It sees the request's label and field selectors.
+- `Admission` (optional): the admission chain. `WithAdmissionPlugin` and
+  `WithExtraAdmissionInitializers` configure the Kubernetes admission options
+  and are rejected on a standalone server.
+
+Each function runs after the recommended options are applied, so
+`c.LoopbackClientConfig`, `c.SecureServing` and storage are set. It may add
+post-start hooks and health checks to `c`.
+
+The server's loopback client authenticates as the user `system:apiserver` in
+the group `system:masters`, and the kit authorizes that group ahead of the
+caller's authorizer. That identity is reserved: a response from the caller's
+authenticator that names the user `system:apiserver` or the group
+`system:masters` is rejected with 401.
+
+[`example/cmd/standalone-apiserver`](example/cmd/standalone-apiserver) is a
+small standalone server with static tokens, a selector-aware authorizer and
+one admission rule. Its startup test runs it on etcd alone.
+
+### Storage decorators
+
+`WithStorageDecorator` wraps the storage of each resource path (for example
+`bars` or `bars/status`) before the API group is installed, on any server.
+Decorators run in the order they are added, once per path. The installer
+discovers what a path supports (get, list, watch, patch, ...) by type
+assertion, so a wrapper should embed the concrete store and override only
+the methods it changes.
+
+```go
+b.WithStorageDecorator(func(group, path string, s rest.Storage) (rest.Storage, error) {
+    if path != "bars" {
+        return s, nil
+    }
+    return &filteredBars{Store: rest.Unwrap(s)}, nil
+})
+```
+
 ## Project Structure
 
 ```
 apiserver/
 ├── builder.go       # Builder pattern for API server construction
+├── standalone.go    # WithStandalone: run without a Kubernetes API server
+├── storage_decorator.go # WithStorageDecorator: wrap installed storage
 ├── resource.go      # Generic Resource() function for registration
 ├── resource/
 │   └── object.go    # Core Object interface definitions
