@@ -15,6 +15,7 @@ import (
 	utilsenvtest "github.com/ironcore-dev/ironcore/utils/envtest"
 	utilapiserver "github.com/ironcore-dev/ironcore/utils/envtest/apiserver"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -35,6 +36,8 @@ type Environment struct {
 	replicaMu  sync.Mutex
 	replicaBin string
 	replicas   map[*Replica]struct{}
+
+	skipReadiness []schema.GroupVersionKind
 }
 
 func NewEnvironment(mainPath string, crdDirectoryPaths, apiServiceDirectoryPaths []string) (*Environment, error) {
@@ -120,7 +123,7 @@ func (e *Environment) Stop() error {
 }
 
 func (e *Environment) WaitUntilReadyWithTimeout(timeout time.Duration) error {
-	return utilsenvtest.WaitUntilAPIServicesReadyWithTimeout(timeout, e.ext, e.cfg, e.k8sClient, e.k8sClient.Scheme())
+	return utilsenvtest.WaitUntilAPIServicesReadyWithTimeout(timeout, e.ext, e.cfg, e.k8sClient, readinessScheme(e.k8sClient.Scheme(), e.skipReadiness))
 }
 
 func (e *Environment) GetRESTConfig() *rest.Config {

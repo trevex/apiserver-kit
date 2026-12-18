@@ -136,6 +136,12 @@ var _ = AfterSuite(func() {
 })
 ```
 
+`WaitUntilReadyWithTimeout` waits until every kind of the scheme in the
+server's groups is discoverable. A server that serves only part of a group
+names the kinds it leaves out with `SkipReadinessKinds` before waiting.
+`StartReplica` starts another process of the server on the same etcd;
+`Stop` stops the replicas still running.
+
 ## Customizing Resource Behavior
 
 Resources can implement optional interfaces to customize API server behavior:
