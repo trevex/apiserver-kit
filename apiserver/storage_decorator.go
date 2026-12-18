@@ -5,6 +5,7 @@ package apiserver
 
 import (
 	"fmt"
+	"reflect"
 
 	genericapiserver "k8s.io/apiserver/pkg/server"
 
@@ -29,28 +30,42 @@ func (b *Builder) WithStorageDecorator(d StorageDecorator) *Builder {
 }
 
 // decorateStorage applies decorators to every path of every group, once per
-// path: a path's storage is shared by all versions of its group.
+// store: versions of a group that share a path's store share its decorated
+// storage, and a version with a store of its own gets a decoration of its own.
 func decorateStorage(groups map[string]*genericapiserver.APIGroupInfo, decorators []StorageDecorator) error {
 	if len(decorators) == 0 {
 		return nil
 	}
+	type key struct {
+		path  string
+		store rest.Storage
+	}
 	for group, info := range groups {
-		done := map[string]rest.Storage{}
+		done := map[key]rest.Storage{}
 		for _, storage := range info.VersionedResourcesStorageMap {
 			for path, s := range storage {
-				if d, ok := done[path]; ok {
-					storage[path] = d
+				// Stores are pointers; a store of a type that cannot be a
+				// map key is decorated per version.
+				shareable := reflect.TypeOf(s) != nil && reflect.TypeOf(s).Comparable()
+				k := key{path: path, store: s}
+				if shareable {
+					if d, ok := done[k]; ok {
+						storage[path] = d
 
-					continue
+						continue
+					}
 				}
+				d := s
 				for _, decorate := range decorators {
 					var err error
-					if s, err = decorate(group, path, s); err != nil {
+					if d, err = decorate(group, path, d); err != nil {
 						return fmt.Errorf("decorating %s %q: %w", group, path, err)
 					}
 				}
-				done[path] = s
-				storage[path] = s
+				if shareable {
+					done[k] = d
+				}
+				storage[path] = d
 			}
 		}
 	}
