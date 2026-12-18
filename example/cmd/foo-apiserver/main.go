@@ -47,6 +47,7 @@ func main() {
 		WithOpenAPIDefinitions(componentName, "v0.1.0", openapi.GetOpenAPIDefinitions).
 		With(apiserver.Resource(&foo.Bar{}, v1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&foo.ClusterBar{}, v1alpha1.SchemeGroupVersion)).
+		WithAuthorizationDecorator(withWhoami).
 		Execute()
 	os.Exit(code)
 }
