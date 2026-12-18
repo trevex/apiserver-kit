@@ -34,6 +34,7 @@ type Environment struct {
 
 	replicaMu  sync.Mutex
 	replicaBin string
+	replicas   map[*Replica]struct{}
 }
 
 func NewEnvironment(mainPath string, crdDirectoryPaths, apiServiceDirectoryPaths []string) (*Environment, error) {
@@ -44,13 +45,6 @@ func NewEnvironment(mainPath string, crdDirectoryPaths, apiServiceDirectoryPaths
 		APIServiceDirectoryPaths:       apiServiceDirectoryPaths,
 		ErrorIfAPIServicePathIsMissing: true,
 	}
-	// kube-apiserver forwards the user's UID to aggregated servers
-	// (RemoteRequestHeaderUID, on since 1.33); a server reads it only when
-	// the extension-apiserver-authentication ConfigMap names the header,
-	// which kube-apiserver publishes from this flag. ironcore's
-	// configureAPIServerAggregation sets the other requestheader flags and
-	// keeps this one.
-	env.ControlPlane.GetAPIServer().Configure().Set("requestheader-uid-headers", "X-Remote-Uid")
 
 	return &Environment{
 		env:      env,
@@ -64,6 +58,15 @@ func (e *Environment) SetAPIServerExtraArgs(args ProcessArgs) {
 }
 
 func (e *Environment) Start(scheme *runtime.Scheme, writer io.Writer) (client.Client, error) {
+	// kube-apiserver forwards the user's UID to aggregated servers
+	// (RemoteRequestHeaderUID, on since 1.33); a server reads it only when
+	// the extension-apiserver-authentication ConfigMap names the header,
+	// which kube-apiserver publishes from this flag (since 1.32). ironcore's
+	// configureAPIServerAggregation sets the other requestheader flags and
+	// keeps this one. An older kube-apiserver forwards no UID.
+	if supportsUIDHeaders(kubeAPIServerVersion(e.env)) {
+		e.env.ControlPlane.GetAPIServer().Configure().Set("requestheader-uid-headers", "X-Remote-Uid")
+	}
 	cfg, err := utilsenvtest.StartWithExtensions(e.env, e.ext)
 	if err != nil {
 		return nil, err
@@ -102,9 +105,9 @@ func (e *Environment) Start(scheme *runtime.Scheme, writer io.Writer) (client.Cl
 }
 
 func (e *Environment) Stop() error {
-	var err error
+	err := e.StopReplicas()
 	if e.apiServer != nil {
-		err = e.apiServer.Stop()
+		err = errors.Join(err, e.apiServer.Stop())
 	}
 	if e.ext != nil {
 		err = errors.Join(err, utilsenvtest.StopWithExtensions(e.env, e.ext))

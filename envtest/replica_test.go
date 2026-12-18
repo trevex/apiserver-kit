@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/client-go/rest"
+
+	"go.opendefense.cloud/kit/envtest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -71,3 +74,47 @@ func whoami(ctx context.Context, cfg *rest.Config, path string) (authenticationv
 
 	return u, resp.Header.Get("X-Example-Foo")
 }
+
+var _ = Describe("a replica's lifecycle", func() {
+	It("retries on another port when its port was taken meanwhile", func(ctx SpecContext) {
+		var lc net.ListenConfig
+		taken, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(taken.Close)
+		takenPort := taken.Addr().(*net.TCPAddr).Port
+		orig := *envtest.PickPort
+		DeferCleanup(func() { *envtest.PickPort = orig })
+		first := true
+		*envtest.PickPort = func(ctx context.Context) (int, error) {
+			if first {
+				first = false
+				return takenPort, nil
+			}
+
+			return orig(ctx)
+		}
+		replica, err := env.StartReplica()
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(replica.Stop)
+		Expect(replica.Config("jane", "uid-1").Host).NotTo(HaveSuffix(fmt.Sprintf(":%d", takenPort)))
+		_, _ = whoami(ctx, replica.Config("jane", "uid-1"), "/whoami")
+	})
+
+	It("is stopped with the environment's replicas", func(ctx SpecContext) {
+		replica, err := env.StartReplica()
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(replica.Stop)
+		host := strings.TrimPrefix(replica.Config("jane", "uid-1").Host, "https://")
+		Expect(env.StopReplicas()).To(Succeed())
+		Eventually(func() error {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, "tcp", host)
+			if err == nil {
+				_ = c.Close()
+			}
+
+			return err
+		}).Should(HaveOccurred(), "nothing listens on a stopped replica's port")
+		Expect(replica.Restart()).NotTo(Succeed(), "a stopped replica is not restarted")
+	})
+})
