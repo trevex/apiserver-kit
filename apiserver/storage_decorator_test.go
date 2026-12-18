@@ -40,6 +40,27 @@ var _ = Describe("decorateStorage", func() {
 		Expect(v1["bars/status"].(*wrapped).path).To(Equal("bars/status"))
 	})
 
+	It("decorates a storage map that versions share once, as Builder installs it", func() {
+		bars, status := &mockStorage{name: "bars"}, &mockStorage{name: "bars/status"}
+		shared := map[string]rest.Storage{"bars": bars, "bars/status": status}
+		groups := map[string]*genericapiserver.APIGroupInfo{"g": {
+			VersionedResourcesStorageMap: map[string]map[string]rest.Storage{"v1": shared, "v1beta1": shared, "v1alpha1": shared},
+		}}
+		calls := 0
+		Expect(decorateStorage(groups, []StorageDecorator{func(_, path string, s rest.Storage) (rest.Storage, error) {
+			calls++
+			Expect(s).NotTo(BeAssignableToTypeOf(&wrapped{}), "%s decorated twice", path)
+
+			return &wrapped{Storage: s, path: path}, nil
+		}})).To(Succeed())
+		Expect(calls).To(Equal(2), "once per store")
+		for _, v := range []string{"v1", "v1beta1", "v1alpha1"} {
+			got := groups["g"].VersionedResourcesStorageMap[v]
+			Expect(got["bars"].(*wrapped).Storage).To(BeIdenticalTo(bars), v)
+			Expect(got["bars/status"].(*wrapped).Storage).To(BeIdenticalTo(status), v)
+		}
+	})
+
 	It("decorates each version's own store when versions do not share one", func() {
 		v1Bars, v2Bars := &mockStorage{name: "bars"}, &mockStorage{name: "bars"}
 		groups := map[string]*genericapiserver.APIGroupInfo{"g": {

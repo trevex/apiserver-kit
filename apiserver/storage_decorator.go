@@ -32,6 +32,8 @@ func (b *Builder) WithStorageDecorator(d StorageDecorator) *Builder {
 // decorateStorage applies decorators to every path of every group, once per
 // store: versions of a group that share a path's store share its decorated
 // storage, and a version with a store of its own gets a decoration of its own.
+// Versions may share one storage map (Builder does): a map is decorated once,
+// so a store it already holds decorated is not decorated again.
 func decorateStorage(groups map[string]*genericapiserver.APIGroupInfo, decorators []StorageDecorator) error {
 	if len(decorators) == 0 {
 		return nil
@@ -42,7 +44,13 @@ func decorateStorage(groups map[string]*genericapiserver.APIGroupInfo, decorator
 	}
 	for group, info := range groups {
 		done := map[key]rest.Storage{}
+		seen := map[uintptr]bool{} // storage maps, by identity
 		for _, storage := range info.VersionedResourcesStorageMap {
+			m := reflect.ValueOf(storage).Pointer()
+			if seen[m] {
+				continue
+			}
+			seen[m] = true
 			for path, s := range storage {
 				// Stores are pointers; a store of a type that cannot be a
 				// map key is decorated per version.
