@@ -45,8 +45,10 @@ func kubeAPIServerVersion(env *envtest.Environment) string {
 var kubeVersion = regexp.MustCompile(`v(\d+)\.(\d+)\.`)
 
 // supportsUIDHeaders reports whether a kube-apiserver of version (its
-// --version output) has --requestheader-uid-headers (1.32 and later). An
-// unknown version counts as a current one.
+// --version output) forwards the user's UID to aggregated servers: 1.33
+// and later, where RemoteRequestHeaderUID is on by default (1.32 has the
+// --requestheader-uid-headers flag, but forwards no UID without the
+// feature gate). An unknown version counts as a current one.
 func supportsUIDHeaders(version string) bool {
 	m := kubeVersion.FindStringSubmatch(version)
 	if m == nil {
@@ -55,5 +57,5 @@ func supportsUIDHeaders(version string) bool {
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 
-	return major > 1 || minor >= 32
+	return major > 1 || minor >= 33
 }

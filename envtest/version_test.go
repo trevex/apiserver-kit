@@ -8,7 +8,7 @@ import "testing"
 func TestSupportsUIDHeaders(t *testing.T) {
 	for out, want := range map[string]bool{
 		"Kubernetes v1.33.0\n":     true,
-		"Kubernetes v1.32.4":       true,
+		"Kubernetes v1.32.4":       false, // forwards no UID by default (RemoteRequestHeaderUID is off)
 		"Kubernetes v1.31.2\n":     false,
 		"Kubernetes v1.28.0":       false,
 		"Kubernetes v2.0.0":        true,
