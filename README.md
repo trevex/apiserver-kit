@@ -280,9 +280,12 @@ decide first: a standalone server's loopback identity (`system:masters`) and
 its refusal to let anyone impersonate it; an aggregated server's
 always-allowed groups and paths (`system:masters`, `/healthz`, `/readyz`,
 `/livez` by default, or `--authorization-always-allow-paths`). A decorator
-therefore cannot deny those; for every other request, an authorizer it puts
-ahead decides first, so it should return `NoOpinion` for requests it does
-not target.
+therefore cannot deny those. For every other request an authorizer it puts
+ahead decides first, in both modes: it must return `NoOpinion` for every
+request it does not target, or it replaces the delegated authorizer (of an
+aggregated server) or the standalone server's own authorizer for those
+requests. An `Allow` or `Deny` is final; the authorizer behind it is never
+asked.
 
 A decorator may also add readyz checks and post-start hooks to `c`. The rule
 resolver is left alone: `SelfSubjectRulesReview` answers from the original
