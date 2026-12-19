@@ -17,6 +17,9 @@ import (
 	genericapiserver "k8s.io/apiserver/pkg/server"
 )
 
+// deniedUser is denied every request by the example's decorator.
+const deniedUser = "example:denied"
+
 // whoamiPaths answer with the user the server authenticated: /whoami
 // directly, and the group path through kube-apiserver's aggregator.
 var whoamiPaths = map[string]bool{
@@ -42,6 +45,11 @@ func withWhoami(c *genericapiserver.RecommendedConfig, delegated authorizer.Auth
 }
 
 func authorizeWhoami(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+	// The user example:denied is denied everything: the kit's envtest checks
+	// that the always-allowed groups and paths still decide ahead of it.
+	if u := a.GetUser(); u != nil && u.GetName() == deniedUser {
+		return authorizer.DecisionDeny, "example:denied is denied by the decorator", nil
+	}
 	if a.IsResourceRequest() || a.GetPath() != "/whoami" || a.GetVerb() != "get" {
 		return authorizer.DecisionNoOpinion, "", nil
 	}

@@ -62,11 +62,12 @@ func (e *Environment) SetAPIServerExtraArgs(args ProcessArgs) {
 
 func (e *Environment) Start(scheme *runtime.Scheme, writer io.Writer) (client.Client, error) {
 	// kube-apiserver forwards the user's UID to aggregated servers
-	// (RemoteRequestHeaderUID, on since 1.33); a server reads it only when
-	// the extension-apiserver-authentication ConfigMap names the header,
-	// which kube-apiserver publishes from this flag (since 1.32). ironcore's
+	// (RemoteRequestHeaderUID, on by default since 1.33); a server reads it
+	// only when the extension-apiserver-authentication ConfigMap names the
+	// header, which kube-apiserver publishes from this flag. ironcore's
 	// configureAPIServerAggregation sets the other requestheader flags and
-	// keeps this one. An older kube-apiserver forwards no UID.
+	// keeps this one. An older kube-apiserver forwards no UID: the flag is
+	// left out.
 	if supportsUIDHeaders(kubeAPIServerVersion(e.env)) {
 		e.env.ControlPlane.GetAPIServer().Configure().Set("requestheader-uid-headers", "X-Remote-Uid")
 	}
@@ -128,4 +129,14 @@ func (e *Environment) WaitUntilReadyWithTimeout(timeout time.Duration) error {
 
 func (e *Environment) GetRESTConfig() *rest.Config {
 	return e.cfg
+}
+
+// EtcdURL is the URL of the etcd the server and its replicas share (for a
+// test that writes or compacts etcd directly); "" before Start.
+func (e *Environment) EtcdURL() string {
+	if e.env.ControlPlane.Etcd == nil || e.env.ControlPlane.Etcd.URL == nil {
+		return ""
+	}
+
+	return e.env.ControlPlane.Etcd.URL.String()
 }

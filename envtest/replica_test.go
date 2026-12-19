@@ -118,3 +118,38 @@ var _ = Describe("a replica's lifecycle", func() {
 		Expect(replica.Restart()).NotTo(Succeed(), "a stopped replica is not restarted")
 	})
 })
+
+var _ = Describe("an aggregated server's decorated authorizer", func() {
+	// The example's decorator denies the user example:denied every request.
+	// The aggregated server's always-allowed groups (system:masters) and
+	// paths (/healthz) still decide first.
+	It("stays behind the always-allowed groups and paths", func(ctx SpecContext) {
+		replica, err := env.StartReplica()
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(replica.Stop)
+		Expect(status(ctx, replica.Config("example:denied", "u", "team"), "/apis/foo.opendefense.cloud/v1alpha1")).To(Equal(http.StatusForbidden),
+			"the decorator denies example:denied")
+		Expect(status(ctx, replica.Config("example:denied", "u", "system:masters"), "/apis/foo.opendefense.cloud/v1alpha1")).To(Equal(http.StatusOK),
+			"system:masters is always allowed, ahead of the decorator")
+		Expect(status(ctx, replica.Config("example:denied", "u", "team"), "/healthz")).To(Equal(http.StatusOK),
+			"/healthz is always allowed, ahead of the decorator")
+	})
+
+	It("names the etcd its replicas share", func() {
+		Expect(env.EtcdURL()).To(HavePrefix("http"))
+	})
+})
+
+// status is the HTTP status of a GET of path with cfg.
+func status(ctx context.Context, cfg *rest.Config, path string) int {
+	client, err := rest.HTTPClientFor(cfg)
+	Expect(err).NotTo(HaveOccurred())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(cfg.Host, "/")+path, nil)
+	Expect(err).NotTo(HaveOccurred())
+	resp, err := client.Do(req)
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+
+	return resp.StatusCode
+}
