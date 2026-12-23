@@ -383,6 +383,10 @@ func (b *Builder) newCommand(ctx context.Context) (*cobra.Command, error) {
 				return err
 			}
 
+			if err := offerProtobufIfSupported(b.scheme, apiGroupMap); err != nil {
+				return err
+			}
+
 			// Install all API groups into the server.
 			for _, apiGroupInfo := range apiGroupMap {
 				if err := server.InstallAPIGroup(apiGroupInfo); err != nil {
